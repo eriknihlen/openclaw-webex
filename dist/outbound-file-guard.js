@@ -134,6 +134,8 @@ const ALLOWED_EXTENSIONS = new Set([
     '.doc',
     '.xlsx',
     '.xls',
+    // draw.io diagrams: plain XML (mxfile), an editable deliverable.
+    '.drawio',
 ]);
 /**
  * Path segments that are denied outright regardless of which allowed

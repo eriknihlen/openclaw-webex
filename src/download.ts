@@ -38,6 +38,8 @@ export const DEFAULT_ALLOWED_CONTENT_TYPES: ReadonlySet<string> = new Set([
   "application/zip",
   "application/x-yaml",
   "text/yaml",
+  // draw.io diagrams (plain XML)
+  "application/vnd.jgraph.mxfile",
   // Office docs
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

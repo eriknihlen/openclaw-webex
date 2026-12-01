@@ -32,10 +32,23 @@ export interface WebexChannelConfig {
      *   it stays there until the real reply replaces it.
      * - "detailed" (default): also posts thinking / tool / command / plan /
      *   approval / writing transitions as the agent works.
+     * - "activity": one message with a rolling list of the last
+     *   `progressMaxSteps` steps (tool calls, commands, thinking) under a header
+     *   with the elapsed time and the number of tool calls. Edits are batched
+     *   (`progressUpdateIntervalMs`); when Webex's edit cap is near, the list
+     *   moves to a fresh message and the old one is deleted.
      *
      * Has no effect when `showProgressPlaceholder` is false.
      */
-    progressVerbosity?: "silent" | "minimal" | "detailed";
+    progressVerbosity?: "silent" | "minimal" | "detailed" | "activity";
+    /** "activity": how many steps the list shows (default 20). */
+    progressMaxSteps?: number;
+    /**
+     * "activity": minimum time between two edits of the progress message, in
+     * ms (default 15000, at least 3000). Steps that arrive meanwhile go out
+     * together in the next edit.
+     */
+    progressUpdateIntervalMs?: number;
     /**
      * Periodic heartbeat interval (ms) that refreshes the progress message
      * even when no agent events fire — so the user can see the bot is still

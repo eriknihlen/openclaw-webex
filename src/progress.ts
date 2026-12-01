@@ -54,6 +54,21 @@ export interface ProgressReporterOptions {
    * margin. Set to 0 to disable edit-in-place entirely.
    */
   editableLimit?: number;
+  /**
+   * Minimum time between two posts or edits after the first one. Updates
+   * that arrive meanwhile are coalesced: only the newest is sent when the
+   * window opens. Default 0 (no throttle). The activity log uses it so its
+   * edit budget covers minutes of work rather than eight tool calls.
+   */
+  minIntervalMs?: number;
+  /**
+   * When the edit budget of the current message is spent, post a fresh
+   * message and delete the old one (instead of appending one message per
+   * update). The conversation then always holds exactly one progress
+   * message, and claimForReply() can still hand it to the reply. Default
+   * false.
+   */
+  rollover?: boolean;
 }
 
 export interface ProgressReporter {
@@ -72,7 +87,7 @@ export interface ProgressReporter {
    * on modern clients; when omitted, `text` is also sent in the markdown
    * field so plain-text strings still flow through correctly.
    */
-  update(text: string, markdown?: string): void;
+  update(text: string, markdown?: string, kind?: ProgressKind): void;
   /** Stop accepting further updates. Does not delete anything. */
   close(): Promise<void>;
   /**
@@ -101,6 +116,13 @@ export interface ProgressReporter {
   claimForReply(): string | undefined;
 }
 
+/**
+ * What a progress update is about. The plain reporter ignores it; the
+ * activity log (activity-log.ts) uses it to decide whether an update is a
+ * new line, replaces the last one, or changes the header.
+ */
+export type ProgressKind = "status" | "thinking" | "tool" | "tool-generic" | "detail" | "plan" | "writing";
+
 const DEFAULT_INITIAL_DEBOUNCE_MS = 800;
 const DEFAULT_EDITABLE_LIMIT = 8;
 
@@ -111,7 +133,13 @@ export function createProgressReporter(
   const initialDebounceMs =
     opts.initialDebounceMs ?? DEFAULT_INITIAL_DEBOUNCE_MS;
   const editableLimit = opts.editableLimit ?? DEFAULT_EDITABLE_LIMIT;
+  const minIntervalMs = Math.max(0, opts.minIntervalMs ?? 0);
+  const rollover = Boolean(opts.rollover);
   const startedAt = Date.now();
+  // Throttle: when the last post or edit finished, and the timer that
+  // flushes the newest pending update once the window opens.
+  let lastFlushAt = 0;
+  let throttleTimer: NodeJS.Timeout | undefined;
 
   let lastPostedText: string | undefined;
   let pendingText: string | undefined;
@@ -162,6 +190,20 @@ export function createProgressReporter(
       if (canEdit && firstMessageId) {
         await sender.updateMessage(firstMessageId, to, text, markdown);
         editableCount++;
+      } else if (rollover && firstMessageId) {
+        // Edit budget spent: the list moves to a fresh message and the old
+        // one goes, so there is always exactly one progress message.
+        const old = firstMessageId;
+        const sent = await sender.send({
+          to,
+          content: { text, markdown },
+          parentId,
+        });
+        if (sent?.id) {
+          firstMessageId = sent.id;
+          editableCount = 0;
+          sender.deleteMessage(old).catch((err) => warn(err));
+        }
       } else {
         const sent = await sender.send({
           to,
@@ -183,6 +225,7 @@ export function createProgressReporter(
       }
     } finally {
       flushing = false;
+      lastFlushAt = Date.now();
       // Drain any update that arrived during the in-flight send.
       if (!closed && pendingText && pendingText !== lastPostedText) {
         triggerFlush();
@@ -194,6 +237,18 @@ export function createProgressReporter(
   // inFlightFlush always reflects the most recent one, for
   // claimForReply()'s race-closing chain above.
   const triggerFlush = () => {
+    if (minIntervalMs > 0 && hasPosted) {
+      const wait = lastFlushAt + minIntervalMs - Date.now();
+      if (wait > 0) {
+        if (!throttleTimer) {
+          throttleTimer = setTimeout(() => {
+            throttleTimer = undefined;
+            triggerFlush();
+          }, wait);
+        }
+        return;
+      }
+    }
     inFlightFlush = flush();
   };
 
@@ -203,11 +258,15 @@ export function createProgressReporter(
       debounceTimer = undefined;
     }
     debouncePending = false;
+    if (throttleTimer) {
+      clearTimeout(throttleTimer);
+      throttleTimer = undefined;
+    }
   };
 
   return {
     startedAt,
-    update(text: string, markdown?: string) {
+    update(text: string, markdown?: string, _kind?: ProgressKind) {
       if (closed) return;
       if (!text) return;
       pendingText = text;

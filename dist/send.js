@@ -65,6 +65,7 @@ const CONTENT_TYPE_BY_EXTENSION = {
     '.xml': 'text/plain',
     '.zip': 'application/zip',
     '.log': 'text/plain',
+    '.drawio': 'application/vnd.jgraph.mxfile',
 };
 function inferOutboundContentType(filePath) {
     const ext = path.extname(filePath).toLowerCase();

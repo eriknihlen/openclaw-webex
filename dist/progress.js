@@ -39,7 +39,13 @@ function createProgressReporter(opts) {
     const { sender, to, parentId, onWarn } = opts;
     const initialDebounceMs = opts.initialDebounceMs ?? DEFAULT_INITIAL_DEBOUNCE_MS;
     const editableLimit = opts.editableLimit ?? DEFAULT_EDITABLE_LIMIT;
+    const minIntervalMs = Math.max(0, opts.minIntervalMs ?? 0);
+    const rollover = Boolean(opts.rollover);
     const startedAt = Date.now();
+    // Throttle: when the last post or edit finished, and the timer that
+    // flushes the newest pending update once the window opens.
+    let lastFlushAt = 0;
+    let throttleTimer;
     let lastPostedText;
     let pendingText;
     let pendingMarkdown;
@@ -87,6 +93,21 @@ function createProgressReporter(opts) {
                 await sender.updateMessage(firstMessageId, to, text, markdown);
                 editableCount++;
             }
+            else if (rollover && firstMessageId) {
+                // Edit budget spent: the list moves to a fresh message and the old
+                // one goes, so there is always exactly one progress message.
+                const old = firstMessageId;
+                const sent = await sender.send({
+                    to,
+                    content: { text, markdown },
+                    parentId,
+                });
+                if (sent?.id) {
+                    firstMessageId = sent.id;
+                    editableCount = 0;
+                    sender.deleteMessage(old).catch((err) => warn(err));
+                }
+            }
             else {
                 const sent = await sender.send({
                     to,
@@ -110,6 +131,7 @@ function createProgressReporter(opts) {
         }
         finally {
             flushing = false;
+            lastFlushAt = Date.now();
             // Drain any update that arrived during the in-flight send.
             if (!closed && pendingText && pendingText !== lastPostedText) {
                 triggerFlush();
@@ -120,6 +142,18 @@ function createProgressReporter(opts) {
     // inFlightFlush always reflects the most recent one, for
     // claimForReply()'s race-closing chain above.
     const triggerFlush = () => {
+        if (minIntervalMs > 0 && hasPosted) {
+            const wait = lastFlushAt + minIntervalMs - Date.now();
+            if (wait > 0) {
+                if (!throttleTimer) {
+                    throttleTimer = setTimeout(() => {
+                        throttleTimer = undefined;
+                        triggerFlush();
+                    }, wait);
+                }
+                return;
+            }
+        }
         inFlightFlush = flush();
     };
     const clearDebounce = () => {
@@ -128,10 +162,14 @@ function createProgressReporter(opts) {
             debounceTimer = undefined;
         }
         debouncePending = false;
+        if (throttleTimer) {
+            clearTimeout(throttleTimer);
+            throttleTimer = undefined;
+        }
     };
     return {
         startedAt,
-        update(text, markdown) {
+        update(text, markdown, _kind) {
             if (closed)
                 return;
             if (!text)

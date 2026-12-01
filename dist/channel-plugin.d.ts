@@ -45,8 +45,10 @@ interface WebexChannelSection {
     retryDelayMs?: number;
     showProgressPlaceholder?: boolean;
     progressPlaceholderText?: string;
-    progressVerbosity?: "silent" | "minimal" | "detailed";
+    progressVerbosity?: "silent" | "minimal" | "detailed" | "activity";
     progressHeartbeatMs?: number;
+    progressMaxSteps?: number;
+    progressUpdateIntervalMs?: number;
     /**
      * OpenClaw agent id this Webex section dispatches to. Defaults to
      * "main"; set to a specific agent id to enable multi-agent
@@ -104,8 +106,10 @@ interface WebexAccountConfig {
     retryDelayMs?: number;
     showProgressPlaceholder?: boolean;
     progressPlaceholderText?: string;
-    progressVerbosity?: "silent" | "minimal" | "detailed";
+    progressVerbosity?: "silent" | "minimal" | "detailed" | "activity";
     progressHeartbeatMs?: number;
+    progressMaxSteps?: number;
+    progressUpdateIntervalMs?: number;
     /**
      * OpenClaw agent id this named account dispatches to. Falls back to
      * the top-level section's agent, then to "main".

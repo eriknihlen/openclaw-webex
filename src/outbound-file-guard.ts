@@ -102,6 +102,8 @@ const ALLOWED_EXTENSIONS = new Set([
   '.doc',
   '.xlsx',
   '.xls',
+  // draw.io diagrams: plain XML (mxfile), an editable deliverable.
+  '.drawio',
 ]);
 
 /**

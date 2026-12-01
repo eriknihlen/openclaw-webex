@@ -14,6 +14,7 @@ const outbound_file_guard_1 = require("./outbound-file-guard");
 const webhook_1 = require("./webhook");
 const download_1 = require("./download");
 const progress_1 = require("./progress");
+const activity_log_1 = require("./activity-log");
 const people_cache_1 = require("./people-cache");
 const formatters_1 = require("./formatters");
 const websocket_1 = require("./websocket");
@@ -403,6 +404,8 @@ function buildProgressReplyOptions(progress, verbosity, streamReasoning) {
         return {};
     if (verbosity === "minimal")
         return {};
+    // The activity log shows the elapsed time once, in its header.
+    const stamp = (line) => verbosity === "activity" ? line : withElapsedSuffix(line, progress.startedAt);
     // Per-dispatch reasoning state. Lives in this closure, so a new
     // buildProgressReplyOptions call (new webhook) starts fresh.
     const REASONING_TAIL_CHARS = 240;
@@ -425,7 +428,7 @@ function buildProgressReplyOptions(progress, verbosity, streamReasoning) {
         reasoningTimer = undefined;
         reasoningLastEmittedAt = Date.now();
         if (!reasoningBuffer) {
-            progress.update("Thinking…", "*Thinking…*");
+            progress.update("Thinking…", "*Thinking…*", "thinking");
             return;
         }
         // Walk back to a safe markdown boundary before slicing — avoids
@@ -439,10 +442,10 @@ function buildProgressReplyOptions(progress, verbosity, streamReasoning) {
         // asterisks would break rendering.
         const clean = (0, formatters_1.stripMarkdownSyntax)(redactSecrets(tail));
         if (!clean) {
-            progress.update("Thinking…", "*Thinking…*");
+            progress.update("Thinking…", "*Thinking…*", "thinking");
             return;
         }
-        progress.update(`Thinking: ${clean}`, `**Thinking** — *${(0, formatters_1.escapeMarkdown)(clean)}*`);
+        progress.update(`Thinking: ${clean}`, `**Thinking** — *${(0, formatters_1.escapeMarkdown)(clean)}*`, "thinking");
     };
     const scheduleReasoningEmit = () => {
         const elapsed = Date.now() - reasoningLastEmittedAt;
@@ -456,7 +459,7 @@ function buildProgressReplyOptions(progress, verbosity, streamReasoning) {
         }
     };
     const emitReasoningLabel = () => {
-        progress.update("Thinking…", "*Thinking…*");
+        progress.update("Thinking…", "*Thinking…*", "thinking");
     };
     return {
         onReasoningStream: (evt) => {
@@ -479,8 +482,9 @@ function buildProgressReplyOptions(progress, verbosity, streamReasoning) {
         },
         onToolStart: (evt) => {
             resetReasoning();
-            const line = withElapsedSuffix(formatToolStart(evt), progress.startedAt);
-            progress.update(line.text, line.markdown);
+            const generic = !(evt.summary ?? pickToolDetail(evt.name ?? "tool", evt.input));
+            const line = stamp(formatToolStart(evt));
+            progress.update(line.text, line.markdown, generic ? "tool-generic" : "tool");
         },
         // onItemEvent fires for generic work items (often carries richer
         // `progressText` or `title` when `onCommandOutput` only has `name: "exec"`).
@@ -497,8 +501,8 @@ function buildProgressReplyOptions(progress, verbosity, streamReasoning) {
             const line = label && label !== "exec" && label !== "generic"
                 ? { text: `${label}: ${clean}`, markdown: `**${(0, formatters_1.escapeMarkdown)(label)}** \`${q}\`` }
                 : { text: clean, markdown: `\`${q}\`` };
-            const withSuffix = withElapsedSuffix(line, progress.startedAt);
-            progress.update(withSuffix.text, withSuffix.markdown);
+            const withSuffix = stamp(line);
+            progress.update(withSuffix.text, withSuffix.markdown, "detail");
         },
         onCommandOutput: (evt) => {
             if (evt.status === "completed" || evt.status === "failed")
@@ -509,29 +513,29 @@ function buildProgressReplyOptions(progress, verbosity, streamReasoning) {
             const command = evt.command ?? evt.summary;
             if (command) {
                 const clean = truncate(redactSecrets(command), 200);
-                const line = withElapsedSuffix({ text: `Running: ${clean}`, markdown: `**Running** \`${(0, formatters_1.escapeMarkdown)(clean)}\`` }, progress.startedAt);
-                progress.update(line.text, line.markdown);
+                const line = stamp({ text: `Running: ${clean}`, markdown: `**Running** \`${(0, formatters_1.escapeMarkdown)(clean)}\`` });
+                progress.update(line.text, line.markdown, "detail");
             }
             else if (evt.name && evt.name !== "exec") {
-                const line = withElapsedSuffix({ text: `Running ${evt.name}…`, markdown: `Running *${(0, formatters_1.escapeMarkdown)(evt.name)}*…` }, progress.startedAt);
-                progress.update(line.text, line.markdown);
+                const line = stamp({ text: `Running ${evt.name}…`, markdown: `Running *${(0, formatters_1.escapeMarkdown)(evt.name)}*…` });
+                progress.update(line.text, line.markdown, "detail");
             }
         },
         onPlanUpdate: ({ title }) => {
             if (title) {
                 const clean = truncate(title, 200);
-                progress.update(`Plan: ${clean}`, `**Plan**: ${(0, formatters_1.escapeMarkdown)(clean)}`);
+                progress.update(`Plan: ${clean}`, `**Plan**: ${(0, formatters_1.escapeMarkdown)(clean)}`, "plan");
             }
         },
         onApprovalEvent: ({ status, title }) => {
             if (status === "pending" && title) {
                 const clean = truncate(title, 160);
-                progress.update(`Waiting for approval: ${clean}`, `**Waiting for approval** — ${(0, formatters_1.escapeMarkdown)(clean)}`);
+                progress.update(`Waiting for approval: ${clean}`, `**Waiting for approval** — ${(0, formatters_1.escapeMarkdown)(clean)}`, "plan");
             }
         },
         onAssistantMessageStart: () => {
             resetReasoning();
-            progress.update("Writing response…", "*Writing response…*");
+            progress.update("Writing response…", "*Writing response…*", "writing");
         },
     };
 }
@@ -1027,15 +1031,27 @@ async function processEnvelopeAsync(opts) {
     const showPlaceholder = !isCommandTurn &&
         account.config.showProgressPlaceholder !== false && verbosity !== "silent";
     const placeholderText = account.config.progressPlaceholderText ?? "Working on it…";
-    const progress = showPlaceholder
+    // "activity": a rolling list in one message, edits batched, rolled over
+    // to a fresh message when the edit budget is spent (activity-log.ts).
+    const activity = verbosity === "activity";
+    const reporter = showPlaceholder
         ? (0, progress_1.createProgressReporter)({
             sender,
             to: envelope.conversationId,
             parentId: envelope.metadata.parentId,
             onWarn: (err) => console.warn(`[webex:${account.accountId}] progress update failed: ${err instanceof Error ? err.message : err}`),
+            ...(activity
+                ? {
+                    minIntervalMs: Math.max(3000, account.config.progressUpdateIntervalMs ?? 15000),
+                    rollover: true,
+                }
+                : {}),
         })
         : undefined;
-    progress?.update(placeholderText, `*${placeholderText}*`);
+    const progress = reporter && activity
+        ? (0, activity_log_1.createActivityLog)(reporter, { maxSteps: account.config.progressMaxSteps })
+        : reporter;
+    progress?.update(placeholderText, `*${placeholderText}*`, "status");
     // `/goal <objective>` or `/goal resume` while another run is busy: core
     // holds it until that run ends. Say so instead of a silent placeholder.
     if (progress && (0, goal_command_1.isGoalAgentTurn)(envelope.content.text)) {
@@ -1044,17 +1060,24 @@ async function processEnvelopeAsync(opts) {
             .then((state) => {
             if (state?.hasActiveRun) {
                 const queued = "⏳ Queued: I'll start on this goal after my current task.";
-                progress.update(queued, `*${queued}*`);
+                progress.update(queued, `*${queued}*`, "status");
             }
         })
             .catch(() => { });
     }
     const DEFAULT_HEARTBEAT_MS = 5 * 60 * 1000;
-    const heartbeatMs = account.config.progressHeartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+    // "activity": the header's elapsed time moves once a minute even while one
+    // long tool call runs.
+    const heartbeatMs = account.config.progressHeartbeatMs ?? (activity ? 60 * 1000 : DEFAULT_HEARTBEAT_MS);
     const startedAt = Date.now();
     let heartbeatTimer;
     if (progress && heartbeatMs > 0) {
         heartbeatTimer = setInterval(() => {
+            if (activity) {
+                // The header's elapsed time is the heartbeat.
+                progress.update(placeholderText, `*${placeholderText}*`, "status");
+                return;
+            }
             const elapsedMin = Math.round((Date.now() - startedAt) / 60000);
             const plain = `Still working on it… (${elapsedMin} min elapsed)`;
             progress.update(plain, `*${plain}*`);
@@ -2334,6 +2357,8 @@ function resolveWebexAccount(opts) {
                 progressPlaceholderText: namedAccount.progressPlaceholderText ?? section.progressPlaceholderText,
                 progressVerbosity: namedAccount.progressVerbosity ?? section.progressVerbosity,
                 progressHeartbeatMs: namedAccount.progressHeartbeatMs ?? section.progressHeartbeatMs,
+                progressMaxSteps: namedAccount.progressMaxSteps ?? section.progressMaxSteps,
+                progressUpdateIntervalMs: namedAccount.progressUpdateIntervalMs ?? section.progressUpdateIntervalMs,
                 //per-account agent binding. Named account
                 // wins over section-level. Default "main" is applied by consumers
                 // (e.g. processEnvelopeAsync) so the field stays strictly opt-in.
@@ -2376,6 +2401,8 @@ function resolveWebexAccount(opts) {
                 progressPlaceholderText: section.progressPlaceholderText,
                 progressVerbosity: section.progressVerbosity,
                 progressHeartbeatMs: section.progressHeartbeatMs,
+                progressMaxSteps: section.progressMaxSteps,
+                progressUpdateIntervalMs: section.progressUpdateIntervalMs,
                 //agent binding for the default account.
                 agent: section.agent,
                 progressStreamReasoning: section.progressStreamReasoning,

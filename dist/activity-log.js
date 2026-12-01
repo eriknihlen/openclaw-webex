@@ -1,0 +1,128 @@
+"use strict";
+/**
+ * Activity log: the progress message as a rolling list of what the agent
+ * did, newest at the bottom, under a header with the elapsed time and the
+ * number of tool calls:
+ *
+ *   **Working** · 3m 12s · 14 tool calls
+ *   - **Reading** `site/README.md`
+ *   - **Running** `show ip route vrf mgmt`
+ *   - *Thinking…*
+ *
+ * Only the last `maxSteps` lines are shown (default 20); older ones drop
+ * off and the header says how many. It wraps a ProgressReporter created
+ * with `minIntervalMs` (edits are batched, so Webex's 10-edit cap covers
+ * minutes, not eight tool calls) and `rollover` (when the edit budget is
+ * spent the list moves to a fresh message and the old one is deleted), so
+ * there is one progress message, which the reply then replaces as usual
+ * (claimForReply).
+ *
+ * How an update lands, by its kind:
+ *   status        the header's word ("Working", "Queued: …", a heartbeat)
+ *   thinking      a "Thinking…" line; replaces the last line if that is one
+ *   tool          a tool call: a new line, counted
+ *   tool-generic  a tool call with no detail ("Running exec…"): counted; a
+ *                 detail line right after it replaces it
+ *   detail        a command or work item: replaces a tool-generic last line,
+ *                 else a new line
+ *   plan          a new line
+ *   writing       "Writing the answer…": the last line, once
+ * A line equal to the last one is not repeated.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createActivityLog = createActivityLog;
+const DEFAULT_MAX_STEPS = 20;
+// Webex refuses a message over 7439 bytes; stay well under it.
+const MAX_MESSAGE_CHARS = 6000;
+function defaultElapsed(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60)
+        return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60)
+        return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+    return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+function createActivityLog(reporter, opts = {}) {
+    const maxSteps = Math.max(1, Math.floor(opts.maxSteps ?? DEFAULT_MAX_STEPS));
+    const fmt = opts.formatElapsed ?? defaultElapsed;
+    const now = opts.now ?? Date.now;
+    const startedAt = reporter.startedAt;
+    let status = opts.title ?? "Working";
+    let lines = [];
+    let dropped = 0;
+    let toolCalls = 0;
+    const render = () => {
+        const elapsed = fmt(now() - startedAt);
+        const calls = toolCalls === 1 ? "1 tool call" : `${toolCalls} tool calls`;
+        const headText = `${status} · ${elapsed}${toolCalls ? ` · ${calls}` : ""}`;
+        const headMd = `**${status}** · ${elapsed}${toolCalls ? ` · ${calls}` : ""}`;
+        let shown = lines;
+        let hidden = dropped;
+        // Keep the message under Webex's size limit: drop the oldest lines.
+        const size = (ls) => ls.reduce((n, l) => n + l.markdown.length + 3, headMd.length + 40);
+        while (shown.length > 1 && size(shown) > MAX_MESSAGE_CHARS) {
+            shown = shown.slice(1);
+            hidden++;
+        }
+        const more = hidden ? [`(${hidden} earlier step${hidden === 1 ? "" : "s"} not shown)`] : [];
+        const text = [headText, ...more, ...shown.map((l) => `- ${l.text}`)].join("\n");
+        const markdown = [headMd, ...more.map((m) => `*${m}*`), ...shown.map((l) => `- ${l.markdown}`)].join("\n");
+        reporter.update(text, markdown, "status");
+    };
+    const push = (line) => {
+        lines.push(line);
+        if (lines.length > maxSteps) {
+            dropped += lines.length - maxSteps;
+            lines = lines.slice(-maxSteps);
+        }
+    };
+    return {
+        startedAt,
+        update(text, markdown, kind = "status") {
+            if (!text)
+                return;
+            const line = { text, markdown: markdown ?? text, kind };
+            const last = lines[lines.length - 1];
+            switch (kind) {
+                case "status":
+                    // A one-line status (the placeholder, "Queued: …", a heartbeat)
+                    // becomes the header's word; the list stays.
+                    status = text.replace(/[….\s]+$/, "") || status;
+                    break;
+                case "thinking":
+                    if (last?.kind === "thinking")
+                        lines[lines.length - 1] = line;
+                    else
+                        push(line);
+                    break;
+                case "detail":
+                    if (last && last.text === line.text)
+                        return;
+                    if (last?.kind === "tool-generic")
+                        lines[lines.length - 1] = line;
+                    else
+                        push(line);
+                    break;
+                case "writing":
+                    if (last?.kind === "writing")
+                        return;
+                    push(line);
+                    break;
+                case "tool":
+                case "tool-generic":
+                    toolCalls++;
+                    push(line);
+                    break;
+                default:
+                    if (last && last.text === line.text)
+                        return;
+                    push(line);
+            }
+            render();
+        },
+        close: () => reporter.close(),
+        claimForReply: () => reporter.claimForReply(),
+    };
+}
+//# sourceMappingURL=activity-log.js.map

@@ -167,13 +167,32 @@ That's the whole setup — no webhook URL, no signing secret, no reverse proxy.
 | `apiBaseUrl` | string | `https://webexapis.com/v1` | Override for non-cloud Webex deployments. |
 | `maxRetries` | number | `3` | Retry attempts on retryable API failures. |
 | `retryDelayMs` | number | `1000` | Base for exponential backoff. |
-| `progressVerbosity` | enum | `"detailed"` | `silent` · `minimal` · `detailed`. |
+| `progressVerbosity` | enum | `"detailed"` | `silent` · `minimal` · `detailed` · `activity` (see below). |
+| `progressMaxSteps` | number | `20` | `activity`: how many steps the list shows. |
+| `progressUpdateIntervalMs` | number | `15000` | `activity`: minimum time between two edits (at least 3000). |
 | `progressPlaceholderText` | string | `"Working on it…"` | Initial progress line. |
-| `progressHeartbeatMs` | number | `300000` | "Still working…" refresh interval; `0` disables. |
+| `progressHeartbeatMs` | number | `300000` (`60000` with `activity`) | "Still working…" refresh interval; `0` disables. |
 | `progressStreamReasoning` | bool | `false` | Stream the agent's reasoning tail into the progress message (opt-in). |
 | `showProgressPlaceholder` | bool | `true` | `false` disables progress output entirely. |
 | `bridgeUrl` | string | — | Read inbound events from a Webex event bridge (see Bridge mode) instead of opening Mercury in the gateway. |
 | `bridgeToken` | string | — | Subscriber token the bridge requires. Plaintext or a SecretRef. |
+
+### Activity log (`progressVerbosity: "activity"`)
+
+One progress message that lists what the agent does, newest at the bottom:
+
+```
+Working on it · 3m 12s · 14 tool calls
+(2 earlier steps not shown)
+- Reading site/README.md
+- Running show ip route vrf mgmt
+- Thinking…
+```
+
+- The last `progressMaxSteps` steps (tool calls, commands, plan and approval steps); repeated "Thinking…" lines become one, and a command replaces its bare "Running exec…" line.
+- Edits are batched: at most one every `progressUpdateIntervalMs`, with everything new since the last one.
+- Webex allows 10 edits per message. When 8 are spent, the list moves to a fresh message and the old one is deleted, so there is always one progress message. The answer replaces it, as in the other modes.
+- Step details are the same as in `detailed`: secrets are masked and each detail is cut at 160–200 characters. Everyone in the space sees them.
 
 ## Adaptive Cards
 

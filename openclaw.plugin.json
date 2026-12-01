@@ -282,11 +282,20 @@
         "enum": [
           "silent",
           "minimal",
-          "detailed"
+          "detailed",
+          "activity"
         ]
       },
       "progressHeartbeatMs": {
         "type": "number"
+      },
+      "progressMaxSteps": {
+        "type": "number",
+        "description": "activity: how many steps the progress list shows (default 20)."
+      },
+      "progressUpdateIntervalMs": {
+        "type": "number",
+        "description": "activity: minimum ms between two edits of the progress message (default 15000, at least 3000)."
       },
       "showProgressPlaceholder": {
         "type": "boolean"
@@ -437,11 +446,20 @@
               "enum": [
                 "silent",
                 "minimal",
-                "detailed"
+                "detailed",
+                "activity"
               ]
             },
             "progressHeartbeatMs": {
               "type": "number"
+            },
+            "progressMaxSteps": {
+              "type": "number",
+              "description": "activity: how many steps the progress list shows (default 20)."
+            },
+            "progressUpdateIntervalMs": {
+              "type": "number",
+              "description": "activity: minimum ms between two edits of the progress message (default 15000, at least 3000)."
             },
             "progressStreamReasoning": {
               "type": "boolean"
@@ -972,11 +990,20 @@
             "enum": [
               "silent",
               "minimal",
-              "detailed"
+              "detailed",
+              "activity"
             ]
           },
           "progressHeartbeatMs": {
             "type": "number"
+          },
+          "progressMaxSteps": {
+            "type": "number",
+            "description": "activity: how many steps the progress list shows (default 20)."
+          },
+          "progressUpdateIntervalMs": {
+            "type": "number",
+            "description": "activity: minimum ms between two edits of the progress message (default 15000, at least 3000)."
           },
           "progressStreamReasoning": {
             "type": "boolean",
@@ -1248,11 +1275,20 @@
                   "enum": [
                     "silent",
                     "minimal",
-                    "detailed"
+                    "detailed",
+                    "activity"
                   ]
                 },
                 "progressHeartbeatMs": {
                   "type": "number"
+                },
+                "progressMaxSteps": {
+                  "type": "number",
+                  "description": "activity: how many steps the progress list shows (default 20)."
+                },
+                "progressUpdateIntervalMs": {
+                  "type": "number",
+                  "description": "activity: minimum ms between two edits of the progress message (default 15000, at least 3000)."
                 },
                 "progressStreamReasoning": {
                   "type": "boolean"

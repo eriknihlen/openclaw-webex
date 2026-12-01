@@ -52,6 +52,21 @@ export interface ProgressReporterOptions {
      * margin. Set to 0 to disable edit-in-place entirely.
      */
     editableLimit?: number;
+    /**
+     * Minimum time between two posts or edits after the first one. Updates
+     * that arrive meanwhile are coalesced: only the newest is sent when the
+     * window opens. Default 0 (no throttle). The activity log uses it so its
+     * edit budget covers minutes of work rather than eight tool calls.
+     */
+    minIntervalMs?: number;
+    /**
+     * When the edit budget of the current message is spent, post a fresh
+     * message and delete the old one (instead of appending one message per
+     * update). The conversation then always holds exactly one progress
+     * message, and claimForReply() can still hand it to the reply. Default
+     * false.
+     */
+    rollover?: boolean;
 }
 export interface ProgressReporter {
     /**
@@ -69,7 +84,7 @@ export interface ProgressReporter {
      * on modern clients; when omitted, `text` is also sent in the markdown
      * field so plain-text strings still flow through correctly.
      */
-    update(text: string, markdown?: string): void;
+    update(text: string, markdown?: string, kind?: ProgressKind): void;
     /** Stop accepting further updates. Does not delete anything. */
     close(): Promise<void>;
     /**
@@ -97,4 +112,10 @@ export interface ProgressReporter {
      */
     claimForReply(): string | undefined;
 }
+/**
+ * What a progress update is about. The plain reporter ignores it; the
+ * activity log (activity-log.ts) uses it to decide whether an update is a
+ * new line, replaces the last one, or changes the header.
+ */
+export type ProgressKind = "status" | "thinking" | "tool" | "tool-generic" | "detail" | "plan" | "writing";
 export declare function createProgressReporter(opts: ProgressReporterOptions): ProgressReporter;

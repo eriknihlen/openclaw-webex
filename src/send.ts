@@ -39,6 +39,7 @@ const CONTENT_TYPE_BY_EXTENSION: Record<string, string> = {
   '.xml': 'text/plain',
   '.zip': 'application/zip',
   '.log': 'text/plain',
+  '.drawio': 'application/vnd.jgraph.mxfile',
 };
 
 function inferOutboundContentType(filePath: string): string {
