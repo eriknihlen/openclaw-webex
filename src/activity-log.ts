@@ -23,7 +23,8 @@
  *   tool-generic  a tool call with no detail ("Running exec…"): counted; a
  *                 detail line right after it replaces it
  *   detail        a command or work item: replaces a tool-generic last line,
- *                 else a new line
+ *                 is dropped when the last line already shows it, else a
+ *                 new line
  *   plan          a new line
  *   writing       "Writing the answer…": the last line, once
  * A line equal to the last one is not repeated.
@@ -58,6 +59,11 @@ function defaultElapsed(ms: number): string {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** Whether `next` only says again what `last` already shows. */
+function repeats(last: string, next: string): boolean {
+  return last === next || last.endsWith(`: ${next}`) || last.endsWith(` ${next}`);
 }
 
 export function createActivityLog(
@@ -117,7 +123,9 @@ export function createActivityLog(
           else push(line);
           break;
         case "detail":
-          if (last && last.text === line.text) return;
+          // The same command often comes twice: as the tool's line
+          // ("Running: ls -l") and as its work item ("ls -l").
+          if (last && repeats(last.text, line.text)) return;
           if (last?.kind === "tool-generic") lines[lines.length - 1] = line;
           else push(line);
           break;

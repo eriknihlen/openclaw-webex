@@ -284,7 +284,7 @@ async function deliverCommandReplyCard(opts: {
  * `markdown` (rich rendering) independently on POST /messages. We
  * always carry both so old clients still see something readable.
  */
-interface ProgressLine {
+export interface ProgressLine {
   text: string;
   markdown: string;
 }
@@ -369,18 +369,53 @@ function redactSecrets(s: string): string {
  *returns text + markdown so Webex desktop/web
  * clients render the verb in bold and the detail monospace-quoted.
  */
-function formatToolStart(evt: {
+export function formatToolStart(evt: ToolStartEvent): ProgressLine {
+  const name = toolName(evt.name);
+  const raw = evt.summary ?? pickToolDetail(name, toolArgs(evt));
+  if (!raw) {
+    const shown = evt.name ?? "tool";
+    return { text: `Running ${shown}…`, markdown: `Running *${escapeMarkdown(shown)}*…` };
+  }
+  // The same length as onCommandOutput's, so the command line it sends for
+  // the same call is recognised as a repeat.
+  const detail = truncate(redactSecrets(raw), 200);
+  return formatToolLine(name, detail);
+}
+
+/** What core passes to onToolStart (2026.9+: `args`; older: `input`). */
+export interface ToolStartEvent {
   name?: string;
+  phase?: string;
+  toolCallId?: string;
+  itemId?: string;
+  args?: Record<string, unknown>;
   input?: Record<string, unknown>;
   summary?: string;
-}): ProgressLine {
-  const name = evt.name ?? "tool";
-  const raw = evt.summary ?? pickToolDetail(name, evt.input);
-  if (!raw) {
-    return { text: `Running ${name}…`, markdown: `Running *${name}*…` };
-  }
-  const detail = truncate(redactSecrets(raw), 160);
-  return formatToolLine(name, detail);
+}
+
+function toolArgs(evt: ToolStartEvent): Record<string, unknown> | undefined {
+  const a = evt.args ?? evt.input;
+  return a && typeof a === "object" ? a : undefined;
+}
+
+// OpenClaw's own tool names, mapped to the names the formatter knows.
+const TOOL_ALIASES: Record<string, string> = {
+  read: "Read",
+  write: "Write",
+  edit: "Edit",
+  apply_patch: "Edit",
+  exec: "Bash",
+  bash: "Bash",
+  grep: "Grep",
+  glob: "Glob",
+  web_fetch: "WebFetch",
+  web_search: "WebSearch",
+  sessions_spawn: "Agent",
+};
+
+function toolName(name: string | undefined): string {
+  const n = name ?? "tool";
+  return TOOL_ALIASES[n] ?? n;
 }
 
 /**
@@ -462,10 +497,10 @@ function pickToolDetail(
   switch (name) {
     case "Read":
     case "NotebookEdit":
-      return s("file_path");
+      return s("file_path") ?? s("path");
     case "Write":
     case "Edit":
-      return s("file_path");
+      return s("file_path") ?? s("path");
     case "Bash":
       return s("command");
     case "Grep":
@@ -505,7 +540,7 @@ function pickToolDetail(
  * thinking block doesn't flood Webex; coalescing in progress.ts and the
  * send-side rate limiter add further safety.
  */
-function buildProgressReplyOptions(
+export function buildProgressReplyOptions(
   progress: ProgressReporter | undefined,
   verbosity: "silent" | "minimal" | "detailed" | "activity" | undefined,
   streamReasoning: boolean
@@ -524,6 +559,7 @@ function buildProgressReplyOptions(
   let reasoningBuffer = "";
   let reasoningLastEmittedAt = 0;
   let reasoningTimer: NodeJS.Timeout | undefined;
+  const seenToolCalls = new Set<string>();
 
   const clearReasoningTimer = () => {
     if (reasoningTimer) {
@@ -606,14 +642,21 @@ function buildProgressReplyOptions(
     onReasoningEnd: () => {
       resetReasoning();
     },
-    onToolStart: (evt: {
-      name?: string;
-      phase?: string;
-      input?: Record<string, unknown>;
-      summary?: string;
-    }) => {
+    // Core forwards tool events to a channel only when the session is
+    // verbose, or when the channel says it draws its own progress (these).
+    // Without them a Webex turn showed no tool step at all.
+    suppressDefaultToolProgressMessages: true,
+    allowToolLifecycleWhenProgressHidden: true,
+    onToolStart: (evt: ToolStartEvent) => {
+      // Core also calls this on a tool's "update" phase: one line per call.
+      if (evt.phase && evt.phase !== "start") return;
+      const id = evt.toolCallId ?? evt.itemId;
+      if (id) {
+        if (seenToolCalls.has(id)) return;
+        seenToolCalls.add(id);
+      }
       resetReasoning();
-      const generic = !(evt.summary ?? pickToolDetail(evt.name ?? "tool", evt.input));
+      const generic = !(evt.summary ?? pickToolDetail(toolName(evt.name), toolArgs(evt)));
       const line = stamp(formatToolStart(evt));
       progress.update(line.text, line.markdown, generic ? "tool-generic" : "tool");
     },
