@@ -6,6 +6,7 @@
  *   **Working** · 3m 12s · 14 tool calls
  *   - **Reading** `site/README.md`
  *   - **Running** `show ip route vrf mgmt`
+ *   - **jenkins_get** `job/nac-sdwan/14/api/json` ×12
  *   - *Thinking…*
  *
  * Only the last `maxSteps` lines are shown (default 20); older ones drop
@@ -19,14 +20,16 @@
  * How an update lands, by its kind:
  *   status        the header's word ("Working", "Queued: …", a heartbeat)
  *   thinking      a "Thinking…" line; replaces the last line if that is one
- *   tool          a tool call: a new line, counted
+ *   tool          a tool call: a new line, counted; the same as one of the
+ *                 last 6 lines moves that line down with ×n (polling)
  *   tool-generic  a tool call with no detail ("Running exec…"): counted; a
  *                 detail line right after it replaces it
  *   detail        a command or work item: replaces a tool-generic last line,
- *                 is dropped when the last line already shows it, else a
+ *                 is dropped when one of the last 6 already shows it, else a
  *                 new line
  *   plan          a new line
- *   writing       "Writing the answer…": the last line, once
+ *   writing       "Writing the answer…": the last line, once; the next step
+ *                 replaces it (as it does a bare "Thinking…")
  * A line equal to the last one is not repeated.
  */
 
@@ -47,7 +50,13 @@ interface Line {
   text: string;
   markdown: string;
   kind: ProgressKind;
+  /** Times this step ran (a polling loop): shown as ×n. */
+  count?: number;
 }
+
+// A tool line equal to one of the last few moves down and counts up, so a
+// polling loop ("date", "jenkins_get …" every few seconds) is two lines.
+const REPEAT_WINDOW = 6;
 
 const DEFAULT_MAX_STEPS = 20;
 // Webex refuses a message over 7439 bytes; stay well under it.
@@ -59,6 +68,10 @@ function defaultElapsed(ms: number): string {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+function transient(l: Line): boolean {
+  return l.kind === "writing" || (l.kind === "thinking" && l.text === "Thinking…");
 }
 
 /** Whether `next` only says again what `last` already shows. */
@@ -93,12 +106,17 @@ export function createActivityLog(
       hidden++;
     }
     const more = hidden ? [`(${hidden} earlier step${hidden === 1 ? "" : "s"} not shown)`] : [];
-    const text = [headText, ...more, ...shown.map((l) => `- ${l.text}`)].join("\n");
-    const markdown = [headMd, ...more.map((m) => `*${m}*`), ...shown.map((l) => `- ${l.markdown}`)].join("\n");
+    const times = (l: Line) => (l.count && l.count > 1 ? ` ×${l.count}` : "");
+    const text = [headText, ...more, ...shown.map((l) => `- ${l.text}${times(l)}`)].join("\n");
+    const markdown = [headMd, ...more.map((m) => `*${m}*`), ...shown.map((l) => `- ${l.markdown}${times(l)}`)].join("\n");
     reporter.update(text, markdown, "status");
   };
 
   const push = (line: Line) => {
+    // "Writing response…" and a bare "Thinking…" are states, not steps: the
+    // next step takes their place (the agent writes between tool calls).
+    const last = lines[lines.length - 1];
+    if (last && transient(last)) lines.pop();
     lines.push(line);
     if (lines.length > maxSteps) {
       dropped += lines.length - maxSteps;
@@ -125,7 +143,7 @@ export function createActivityLog(
         case "detail":
           // The same command often comes twice: as the tool's line
           // ("Running: ls -l") and as its work item ("ls -l").
-          if (last && repeats(last.text, line.text)) return;
+          if (lines.slice(-REPEAT_WINDOW).some((l) => repeats(l.text, line.text))) return;
           if (last?.kind === "tool-generic") lines[lines.length - 1] = line;
           else push(line);
           break;
@@ -134,10 +152,17 @@ export function createActivityLog(
           push(line);
           break;
         case "tool":
-        case "tool-generic":
+        case "tool-generic": {
           toolCalls++;
-          push(line);
+          if (last && transient(last)) lines.pop();
+          const from = Math.max(0, lines.length - REPEAT_WINDOW);
+          const i = lines.findIndex((l, n) => n >= from && l.kind === "tool" && l.text === line.text);
+          if (line.kind === "tool" && i >= 0) {
+            const [again] = lines.splice(i, 1);
+            lines.push({ ...again, count: (again.count ?? 1) + 1 });
+          } else push(line);
           break;
+        }
         default:
           if (last && last.text === line.text) return;
           push(line);

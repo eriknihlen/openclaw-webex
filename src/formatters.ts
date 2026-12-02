@@ -32,6 +32,15 @@ export function escapeMarkdown(s: string): string {
 }
 
 /**
+ * Text as inline code. Markdown shows a backslash inside a code span as
+ * is, so escapeMarkdown would print `feature\_profiles`; only a backtick
+ * would end the span, and it becomes a quote.
+ */
+export function codeSpan(s: string): string {
+  return "`" + s.replace(/`/g, "'") + "`";
+}
+
+/**
  * Produce a Webex markdown @mention targeting a personId. Displayed name
  * is optional — if provided it's used as the link text; otherwise Webex
  * renders the person's own display name.

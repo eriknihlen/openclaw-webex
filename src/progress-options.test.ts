@@ -3,8 +3,8 @@ import { buildProgressReplyOptions, formatToolStart } from "./channel-plugin";
 import { createActivityLog } from "./activity-log";
 import type { ProgressReporter } from "./progress";
 
-/** An activity log over a reporter that only records what it would show. */
-function log() {
+/** The activity log with the real reply options over a reporter that records what it would show. */
+function setup() {
   const seen: string[] = [];
   const reporter: ProgressReporter = {
     startedAt: 0,
@@ -13,12 +13,17 @@ function log() {
     claimForReply: () => undefined,
   };
   const progress = createActivityLog(reporter, { formatElapsed: () => "5s", now: () => 5000 });
-  return { progress, last: () => seen[seen.length - 1] };
+  const o = buildProgressReplyOptions(progress, "activity", false) as any;
+  return { o, progress, last: () => seen[seen.length - 1] };
 }
+
+let n = 0;
+const call = (name: string, args: Record<string, unknown>) => ({ toolCallId: `c${++n}`, name, phase: "start", args });
+const dispatch = (id: string, args: Record<string, unknown>) => call("dispatch_action", { id, args });
 
 describe("progress reply options", () => {
   it("ask core for the tool events (it sends them to a channel only when asked or verbose)", () => {
-    const { progress } = log();
+    const { progress } = setup();
     for (const v of ["detailed", "activity"] as const) {
       const o = buildProgressReplyOptions(progress, v, false);
       expect(o.suppressDefaultToolProgressMessages).toBe(true);
@@ -27,21 +32,68 @@ describe("progress reply options", () => {
     expect(buildProgressReplyOptions(progress, "minimal", false)).toEqual({});
   });
 
-  it("shows OpenClaw's tool calls as they come from core: args, lowercase names, one line per call", async () => {
-    const { progress, last } = log();
-    const o = buildProgressReplyOptions(progress, "activity", false) as any;
-    o.onToolStart({ toolCallId: "c1", name: "exec", phase: "start", args: { command: "git status" } });
-    o.onToolStart({ toolCallId: "c1", name: "exec", phase: "update", args: { command: "git status" } });
+  it("shows OpenClaw's tool calls as core sends them: args, lowercase names, one line per call", () => {
+    const { o, last } = setup();
+    const git = call("exec", { command: "git status" });
+    o.onToolStart(git);
+    o.onToolStart({ ...git, phase: "update" });
     o.onCommandOutput({ name: "exec", status: "running", command: "git status" });
     o.onItemEvent({ itemId: "i1", kind: "command", name: "exec", status: "running", title: "git status" });
-    o.onToolStart({ toolCallId: "c2", name: "read", phase: "start", args: { path: "site/README.md" } });
-    o.onToolStart({ toolCallId: "c3", name: "blueprint__git_log", phase: "start", args: { path: "nac-sdwan" } });
-    o.onToolStart({ toolCallId: "c3", name: "blueprint__git_log", phase: "start", args: { path: "nac-sdwan" } });
+    o.onToolStart(call("read", { path: "site/README.md" }));
     expect(last()).toBe([
-      "**Working** · 5s · 3 tool calls",
+      "**Working** · 5s · 2 tool calls",
       "- **Running** `git status`",
       "- **Reading** `site/README.md`",
-      "- **blueprint\\_\\_git\\_log** `nac-sdwan`",
+    ].join("\n"));
+  });
+
+  it("shows the tool dispatch_action runs, with its main arguments", () => {
+    const { o, last } = setup();
+    o.onToolStart(dispatch("mcp:blueprint:blueprint__git_read", { repo: "nac-sdwan", path: "data/feature_profiles.nac.yaml" }));
+    o.onToolStart(dispatch("mcp:blueprint:blueprint__jenkins_build", { job: "nac-sdwan", plan_only: false }));
+    o.onToolStart(dispatch("mcp:cisco-rag:cisco-rag__search", { query: "configuration group CLI add-on" }));
+    o.onToolStart(dispatch("mcp:blueprint:blueprint__tool_list", {}));
+    expect(last()).toBe([
+      "**Working** · 5s · 4 tool calls",
+      "- **git\\_read** `nac-sdwan data/feature_profiles.nac.yaml`",
+      "- **jenkins\\_build** `nac-sdwan`",
+      "- **cisco-rag** `configuration group CLI add-on`",
+      "- Running *tool\\_list*…",
+    ].join("\n"));
+  });
+
+  it("a polling loop is two lines with counts, and the writing between calls does not pile up", () => {
+    const { o, last } = setup();
+    o.onToolStart(dispatch("mcp:blueprint:blueprint__jenkins_build", { job: "nac-sdwan" }));
+    for (let i = 0; i < 5; i++) {
+      o.onAssistantMessageStart();
+      // parallel: the poll and the clock start together; the clock's command follows the poll's line
+      o.onToolStart(dispatch("mcp:blueprint:blueprint__jenkins_get", { path: "job/nac-sdwan/14/api/json" }));
+      o.onToolStart(call("exec", { command: "date" }));
+      o.onToolStart(dispatch("mcp:blueprint:blueprint__jenkins_get", { path: "job/nac-sdwan/14/api/json" }));
+      o.onCommandOutput({ name: "exec", status: "running", command: "date" });
+    }
+    o.onAssistantMessageStart();
+    expect(last()).toBe([
+      "**Working** · 5s · 16 tool calls",
+      "- **jenkins\\_build** `nac-sdwan`",
+      "- **Running** `date` ×5",
+      "- **jenkins\\_get** `job/nac-sdwan/14/api/json` ×10",
+      "- *Writing response…*",
+    ].join("\n"));
+  });
+
+  it("a bare exec line waits for its command; a bare line of another tool stays", () => {
+    const { o, last } = setup();
+    o.onToolStart(call("exec", {}));
+    o.onCommandOutput({ name: "exec", status: "running", command: "ping 10.0.0.1" });
+    o.onToolStart(dispatch("mcp:blueprint:blueprint__tool_list", {}));
+    o.onItemEvent({ itemId: "i2", kind: "command", name: "exec", status: "running", title: "show ip route" });
+    expect(last()).toBe([
+      "**Working** · 5s · 2 tool calls",
+      "- **Running** `ping 10.0.0.1`",
+      "- Running *tool\\_list*…",
+      "- `show ip route`",
     ].join("\n"));
   });
 

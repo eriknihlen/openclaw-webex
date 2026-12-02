@@ -22,6 +22,7 @@ import { createProgressReporter, type ProgressReporter } from "./progress";
 import { createActivityLog } from "./activity-log";
 import { createPeopleCache, type PeopleCache } from "./people-cache";
 import {
+  codeSpan,
   escapeMarkdown,
   formatElapsed,
   formatElapsedShort,
@@ -370,16 +371,53 @@ function redactSecrets(s: string): string {
  * clients render the verb in bold and the detail monospace-quoted.
  */
 export function formatToolStart(evt: ToolStartEvent): ProgressLine {
-  const name = toolName(evt.name);
-  const raw = evt.summary ?? pickToolDetail(name, toolArgs(evt));
+  const { name, args, shown } = resolveTool(evt);
+  const raw = evt.summary ?? pickToolDetail(name, args);
   if (!raw) {
-    const shown = evt.name ?? "tool";
     return { text: `Running ${shown}…`, markdown: `Running *${escapeMarkdown(shown)}*…` };
   }
   // The same length as onCommandOutput's, so the command line it sends for
   // the same call is recognised as a repeat.
   const detail = truncate(redactSecrets(raw), 200);
   return formatToolLine(name, detail);
+}
+
+// Tools whose command comes afterwards (onCommandOutput / onItemEvent): a
+// bare line for one of these is replaced by that command.
+const COMMAND_TOOLS = new Set(["Bash", "process"]);
+
+/** Whether this call's line waits for its command (see COMMAND_TOOLS). */
+export function awaitsCommand(evt: ToolStartEvent): boolean {
+  const { name, args } = resolveTool(evt);
+  return COMMAND_TOOLS.has(name) && !(evt.summary ?? pickToolDetail(name, args));
+}
+
+/**
+ * The tool actually called. OpenClaw's `dispatch_action` runs another tool
+ * ({id: "mcp:blueprint:blueprint__git_commit", args: {…}}): show that one.
+ * An MCP tool shows without its server prefix (git_commit), cisco-rag's as
+ * cisco-rag.
+ */
+function resolveTool(evt: ToolStartEvent): {
+  name: string;
+  args: Record<string, unknown> | undefined;
+  shown: string;
+} {
+  let raw = evt.name ?? "tool";
+  let args = toolArgs(evt);
+  if (raw === "dispatch_action" && typeof args?.id === "string") {
+    raw = args.id.split(":").pop() || raw;
+    const inner = args.args;
+    args = inner && typeof inner === "object" ? (inner as Record<string, unknown>) : undefined;
+  }
+  const sep = raw.indexOf("__");
+  if (sep > 0) {
+    const server = raw.slice(0, sep);
+    const tool = raw.slice(sep + 2);
+    const name = server.includes("rag") ? `${server}` : tool;
+    return { name, args, shown: name };
+  }
+  return { name: TOOL_ALIASES[raw] ?? raw, args, shown: raw };
 }
 
 /** What core passes to onToolStart (2026.9+: `args`; older: `input`). */
@@ -413,10 +451,7 @@ const TOOL_ALIASES: Record<string, string> = {
   sessions_spawn: "Agent",
 };
 
-function toolName(name: string | undefined): string {
-  const n = name ?? "tool";
-  return TOOL_ALIASES[n] ?? n;
-}
+
 
 /**
  * Compose the per-tool phrasing. Separate from pickToolDetail so the
@@ -424,47 +459,48 @@ function toolName(name: string | undefined): string {
  */
 function formatToolLine(name: string, detail: string): ProgressLine {
   const q = escapeMarkdown(detail);
+  const c = codeSpan(detail);
   switch (name) {
     case "Read":
     case "NotebookEdit":
       return {
         text: `Reading ${detail}`,
-        markdown: `**Reading** \`${q}\``,
+        markdown: `**Reading** ${c}`,
       };
     case "Write":
       return {
         text: `Writing ${detail}`,
-        markdown: `**Writing** \`${q}\``,
+        markdown: `**Writing** ${c}`,
       };
     case "Edit":
       return {
         text: `Editing ${detail}`,
-        markdown: `**Editing** \`${q}\``,
+        markdown: `**Editing** ${c}`,
       };
     case "Bash":
       return {
         text: `Running: ${detail}`,
-        markdown: `**Running** \`${q}\``,
+        markdown: `**Running** ${c}`,
       };
     case "Grep":
       return {
         text: `Searching for: ${detail}`,
-        markdown: `**Searching for** \`${q}\``,
+        markdown: `**Searching for** ${c}`,
       };
     case "Glob":
       return {
         text: `Listing files matching: ${detail}`,
-        markdown: `**Listing files matching** \`${q}\``,
+        markdown: `**Listing files matching** ${c}`,
       };
     case "WebFetch":
       return {
         text: `Fetching ${detail}`,
-        markdown: `**Fetching** \`${q}\``,
+        markdown: `**Fetching** ${c}`,
       };
     case "WebSearch":
       return {
         text: `Searching web: ${detail}`,
-        markdown: `**Searching web** for \`${q}\``,
+        markdown: `**Searching web** for ${c}`,
       };
     case "Agent":
       return {
@@ -472,15 +508,15 @@ function formatToolLine(name: string, detail: string): ProgressLine {
         markdown: `**Spawning agent**: *${q}*`,
       };
     default:
-      if (name.includes("rag") || name.startsWith("cisco-rag")) {
+      if (name.startsWith("cisco-rag")) {
         return {
           text: `cisco-rag: ${detail}`,
-          markdown: `**cisco-rag** \`${q}\``,
+          markdown: `**cisco-rag** ${c}`,
         };
       }
       return {
         text: `${name}: ${detail}`,
-        markdown: `**${escapeMarkdown(name)}** \`${q}\``,
+        markdown: `**${escapeMarkdown(name)}** ${c}`,
       };
   }
 }
@@ -512,17 +548,13 @@ function pickToolDetail(
       return s("url") ?? s("query");
     case "Agent":
       return s("description");
-    default:
-      // Common fallback keys used by a lot of MCP tools.
-      return (
-        s("query") ??
-        s("command") ??
-        s("path") ??
-        s("file_path") ??
-        s("url") ??
-        s("pattern") ??
-        s("description")
-      );
+    default: {
+      // MCP tools: the arguments that say what it works on, at most two
+      // ("nac-sdwan data/feature_profiles.nac.yaml", "sdwan dataservice/…").
+      const keys = ["repo", "job", "controller", "query", "command", "path", "file_path", "url", "pattern", "message", "description", "name"];
+      const vals = keys.map(s).filter((v): v is string => !!v);
+      return vals.length ? vals.slice(0, 2).join(" ") : undefined;
+    }
   }
 }
 
@@ -649,16 +681,14 @@ export function buildProgressReplyOptions(
     allowToolLifecycleWhenProgressHidden: true,
     onToolStart: (evt: ToolStartEvent) => {
       // Core also calls this on a tool's "update" phase: one line per call.
-      if (evt.phase && evt.phase !== "start") return;
       const id = evt.toolCallId ?? evt.itemId;
       if (id) {
         if (seenToolCalls.has(id)) return;
         seenToolCalls.add(id);
-      }
+      } else if (evt.phase && evt.phase !== "start") return;
       resetReasoning();
-      const generic = !(evt.summary ?? pickToolDetail(toolName(evt.name), toolArgs(evt)));
       const line = stamp(formatToolStart(evt));
-      progress.update(line.text, line.markdown, generic ? "tool-generic" : "tool");
+      progress.update(line.text, line.markdown, awaitsCommand(evt) ? "tool-generic" : "tool");
     },
     // onItemEvent fires for generic work items (often carries richer
     // `progressText` or `title` when `onCommandOutput` only has `name: "exec"`).
@@ -678,11 +708,10 @@ export function buildProgressReplyOptions(
       if (!detail) return;
       const label = evt.name && evt.name !== evt.kind ? evt.name : evt.kind;
       const clean = truncate(redactSecrets(detail), 200);
-      const q = escapeMarkdown(clean);
       const line =
         label && label !== "exec" && label !== "generic"
-          ? { text: `${label}: ${clean}`, markdown: `**${escapeMarkdown(label)}** \`${q}\`` }
-          : { text: clean, markdown: `\`${q}\`` };
+          ? { text: `${label}: ${clean}`, markdown: `**${escapeMarkdown(label)}** ${codeSpan(clean)}` }
+          : { text: clean, markdown: codeSpan(clean) };
       const withSuffix = stamp(line);
       progress.update(withSuffix.text, withSuffix.markdown, "detail");
     },
@@ -700,7 +729,7 @@ export function buildProgressReplyOptions(
       if (command) {
         const clean = truncate(redactSecrets(command), 200);
         const line = stamp(
-          { text: `Running: ${clean}`, markdown: `**Running** \`${escapeMarkdown(clean)}\`` }
+          { text: `Running: ${clean}`, markdown: `**Running** ${codeSpan(clean)}` }
         );
         progress.update(line.text, line.markdown, "detail");
       } else if (evt.name && evt.name !== "exec") {
