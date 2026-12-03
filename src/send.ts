@@ -56,8 +56,12 @@ function inferOutboundContentType(filePath: string): string {
  * for the same `to` value, instead of always assuming roomId.
  */
 export function resolveMessageTarget(
-  to: string
+  target: string
 ): { roomId?: string; toPersonId?: string; toPersonEmail?: string } {
+  // Core addresses a turn it started itself (a hook's wake, a scheduled
+  // job) with the channel prefix, "webex:<room id>"; Webex answers 404 for
+  // a room id that still has it.
+  const to = target.trim().replace(/^(webex:)+/i, '');
   if (to.includes('@')) {
     return { toPersonEmail: to };
   }
