@@ -11,7 +11,7 @@ import type {
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 } from "openclaw/plugin-sdk" with { "resolution-mode": "import" };
 
-import { WebexSender, resolveMessageTarget } from "./send";
+import { WebexApiRequestError, WebexSender, resolveMessageTarget } from "./send";
 import { resolveAllowedOutboundFile } from "./outbound-file-guard";
 import {
   WebexWebhookHandler,
@@ -418,6 +418,29 @@ function resolveTool(evt: ToolStartEvent): {
     return { name, args, shown: name };
   }
   return { name: TOOL_ALIASES[raw] ?? raw, args, shown: raw };
+}
+
+/**
+ * Send with a thread parent, and when Webex refuses that parent (404: no
+ * such message, 400: not a message one can reply to), send again to the
+ * room without it. Core passes a replyToId even for a turn no Webex message
+ * started (a hook's wake: a finished build), and the answer must still
+ * reach the room.
+ */
+export async function sendWithParentFallback<T>(
+  parentId: string | undefined,
+  send: (parentId: string | undefined) => Promise<T>,
+  log: (msg: string) => void = (m) => console.warn(m)
+): Promise<T> {
+  if (!parentId) return send(undefined);
+  try {
+    return await send(parentId);
+  } catch (err) {
+    const code = err instanceof WebexApiRequestError ? err.statusCode : undefined;
+    if (code !== 404 && code !== 400) throw err;
+    log(`[webex] the reply's thread parent was refused (HTTP ${code}); sending to the room without it`);
+    return send(undefined);
+  }
 }
 
 /** What core passes to onToolStart (2026.9+: `args`; older: `input`). */
@@ -3298,7 +3321,7 @@ export const webexPlugin: ChannelPlugin<ResolvedWebexAccount> = {
       // addition to dispatcherOptions.deliver — log so duplicate-delivery
       // reports can be traced to their source.
       console.log(
-        `[webex:${accountId ?? "default"}] outbound sendText to=${String(to).slice(0, 24)}… len=${typeof text === "string" ? text.length : 0}`
+        `[webex:${accountId ?? "default"}] outbound sendText to=${String(to).slice(0, 24)}… len=${typeof text === "string" ? text.length : 0}${replyToId || threadId != null ? " (as a thread reply)" : ""}`
       );
       const account = resolveWebexAccount({ cfg, accountId: accountId ?? undefined });
       if (!account?.configured) {
@@ -3316,14 +3339,18 @@ export const webexPlugin: ChannelPlugin<ResolvedWebexAccount> = {
           ? transformMarkdownForWebex(text)
           : text;
 
-      const result = await sender.send({
-        to,
-        content: {
-          text: rewritten,
-          markdown: looksMarkdown(rewritten) ? rewritten : undefined,
-        },
-        parentId: replyToId ?? (threadId != null ? String(threadId) : undefined),
-      });
+      const result = await sendWithParentFallback(
+        replyToId ?? (threadId != null ? String(threadId) : undefined),
+        (parentId) =>
+          sender.send({
+            to,
+            content: {
+              text: rewritten,
+              markdown: looksMarkdown(rewritten) ? rewritten : undefined,
+            },
+            parentId,
+          })
+      );
 
       return {
         channel: "webex",
@@ -3363,13 +3390,17 @@ export const webexPlugin: ChannelPlugin<ResolvedWebexAccount> = {
         // sender.send -> buildMessageRequest), so a local-file send can
         // target a person by id/email, not just a room.
         const target = resolveMessageTarget(to);
-        const result = await sender.sendLocalFile({
-          ...target,
-          filePath: localPath,
-          text: rewritten,
-          markdown: looksMarkdown(rewritten) ? rewritten : undefined,
-          parentId: replyToId ?? (threadId != null ? String(threadId) : undefined),
-        });
+        const result = await sendWithParentFallback(
+          replyToId ?? (threadId != null ? String(threadId) : undefined),
+          (parentId) =>
+            sender.sendLocalFile({
+              ...target,
+              filePath: localPath,
+              text: rewritten,
+              markdown: looksMarkdown(rewritten) ? rewritten : undefined,
+              parentId,
+            })
+        );
 
         return {
           channel: "webex",
@@ -3378,15 +3409,19 @@ export const webexPlugin: ChannelPlugin<ResolvedWebexAccount> = {
         };
       }
 
-      const result = await sender.send({
-        to,
-        content: {
-          text: rewritten,
-          markdown: looksMarkdown(rewritten) ? rewritten : undefined,
-          files: mediaUrl ? [mediaUrl] : undefined,
-        },
-        parentId: replyToId ?? (threadId != null ? String(threadId) : undefined),
-      });
+      const result = await sendWithParentFallback(
+        replyToId ?? (threadId != null ? String(threadId) : undefined),
+        (parentId) =>
+          sender.send({
+            to,
+            content: {
+              text: rewritten,
+              markdown: looksMarkdown(rewritten) ? rewritten : undefined,
+              files: mediaUrl ? [mediaUrl] : undefined,
+            },
+            parentId,
+          })
+      );
 
       return {
         channel: "webex",

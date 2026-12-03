@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildProgressReplyOptions, formatToolStart } from "./channel-plugin";
+import { buildProgressReplyOptions, formatToolStart, sendWithParentFallback } from "./channel-plugin";
+import { WebexApiRequestError } from "./send";
 import { createActivityLog } from "./activity-log";
 import type { ProgressReporter } from "./progress";
 
@@ -100,5 +101,30 @@ describe("progress reply options", () => {
   it("still reads the older `input` field", () => {
     expect(formatToolStart({ name: "Bash", input: { command: "ls" } }).text).toBe("Running: ls");
     expect(formatToolStart({ name: "exec" }).text).toBe("Running exec…");
+  });
+});
+
+describe("outbound send: a thread parent Webex refuses", () => {
+  it("goes to the room without the parent when Webex says 404 or 400 (a hook's wake has no message to reply to)", async () => {
+    for (const code of [404, 400]) {
+      const tried: (string | undefined)[] = [];
+      const logs: string[] = [];
+      const out = await sendWithParentFallback("bogus-parent", async (p) => {
+        tried.push(p);
+        if (p) throw new WebexApiRequestError("The requested resource could not be found.", code);
+        return { id: "m1" };
+      }, (m) => logs.push(m));
+      expect(out).toEqual({ id: "m1" });
+      expect(tried).toEqual(["bogus-parent", undefined]);
+      expect(logs[0]).toMatch(`HTTP ${code}`);
+    }
+  });
+
+  it("keeps other errors, and sends once when there is no parent", async () => {
+    await expect(sendWithParentFallback("p", async () => { throw new WebexApiRequestError("rate", 429); }, () => {}))
+      .rejects.toThrow("rate");
+    const tried: (string | undefined)[] = [];
+    await sendWithParentFallback(undefined, async (p) => { tried.push(p); return 1; });
+    expect(tried).toEqual([undefined]);
   });
 });
